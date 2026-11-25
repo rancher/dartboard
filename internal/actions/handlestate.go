@@ -13,16 +13,14 @@ import (
 // ClusterStatus holds the state of each cluster.
 type ClusterStatus struct {
 	Name        string `yaml:"name"`
+	RancherName string `yaml:"rancher_name,omitempty"`
+	Stage       Stage  `yaml:"stage"`
 	New         bool   `yaml:"new"`
 	Infra       bool   `yaml:"infra"`
 	Created     bool   `yaml:"created"`
 	Imported    bool   `yaml:"imported"`
 	Provisioned bool   `yaml:"provisioned"`
 	Registered  bool   `yaml:"registered"`
-	Stage       Stage  `yaml:"stage"`
-	// RancherName is the real Rancher cluster name of a provisioned cluster
-	// (the Name key is only a local state key). Optional for old state files.
-	RancherName string `yaml:"rancher_name,omitempty"`
 }
 
 // ProvisionedRancherNames returns, sorted, the Rancher cluster names recorded

@@ -201,15 +201,21 @@ clusters:
 `
 
 	tests := []struct {
-		name, pub, loc string
-		wantErr        bool
-		want           []string
-		notWant        []string
+		name    string
+		pub     string
+		loc     string
+		want    []string
+		notWant []string
+		wantErr bool
 	}{
-		{"different host", "https://rancher.example.com", "https://localhost:8443", false,
-			[]string{"https://localhost:8443/k8s/clusters/c-m-1", "tls-server-name: rancher.example.com", "https://other.example.com:6443"}, nil},
-		{"same url", "https://rancher.example.com", "https://rancher.example.com", false, nil, []string{"tls-server-name"}},
-		{"no match", "https://nope.example.com", "https://localhost:8443", true, nil, nil},
+		{
+			"different host", "https://rancher.example.com", "https://localhost:8443",
+			[]string{"https://localhost:8443/k8s/clusters/c-m-1", "tls-server-name: rancher.example.com", "https://other.example.com:6443"},
+			nil,
+			false,
+		},
+		{"same url", "https://rancher.example.com", "https://rancher.example.com", nil, []string{"tls-server-name"}, false},
+		{"no match", "https://nope.example.com", "https://localhost:8443", nil, nil, true},
 	}
 
 	for _, tt := range tests {
