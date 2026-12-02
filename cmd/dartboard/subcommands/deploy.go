@@ -819,7 +819,7 @@ func getRancherMonitoringValsJSON(reserveNodeForMonitoring bool, mimirURL, clust
 				"evaluationInterval": "1m",
 				"nodeSelector":       nodeSelector,
 				"tolerations":        tolerations,
-				"resources":          map[string]any{"limits": map[string]any{"memory": "10000Mi"}},
+				"resources":          map[string]any{"limits": map[string]any{"memory": "10000Mi"}, "requests": map[string]any{"memory": "400Mi"}}, // explicit request: otherwise k8s defaults it to the limit, which won't fit on 8 GiB nodes
 				"retentionSize":      "50GiB",
 				"scrapeInterval":     "1m",
 
@@ -893,7 +893,7 @@ func getKubePrometheusStackVals(reserveNodeForMonitoring, k3sServer, enableIPv6 
 			"scrapeInterval":     "1m",
 			"nodeSelector":       nodeSelector,
 			"tolerations":        tolerations,
-			"resources":          map[string]any{"limits": map[string]any{"memory": "10000Mi"}},
+			"resources":          map[string]any{"limits": map[string]any{"memory": "10000Mi"}, "requests": map[string]any{"memory": "400Mi"}}, // explicit request: otherwise k8s defaults it to the limit, which won't fit on 8 GiB nodes
 			"retentionSize":      "50GiB",
 			"serviceMonitorSelectorNilUsesHelmValues": false,
 			"podMonitorSelectorNilUsesHelmValues":     false,
