@@ -35,11 +35,13 @@ verify_sha256_from_manifest() {
 
 pushd /tmp/rke2-artifacts
   version=$(echo "${distro_version}" | sed 's/+/%2B/g')
-  wget -c https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-core.linux-"$arch".tar.gz
-  wget -c https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-canal.linux-"$arch".tar.gz
-  wget -c https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-calico.linux-"$arch".tar.gz
-  wget -c https://prime.ribs.rancher.io/rke2/"$version"/rke2.linux-"$arch".tar.gz
-  wget -c https://prime.ribs.rancher.io/rke2/"$version"/sha256sum-"$arch".txt
+  # bounded so a stalled transfer fails the apply instead of hanging it; -c resumes on retry
+  wget_opts="-c --timeout=60 --tries=5 --waitretry=10 --retry-connrefused"
+  wget $wget_opts https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-core.linux-"$arch".tar.gz
+  wget $wget_opts https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-canal.linux-"$arch".tar.gz
+  wget $wget_opts https://prime.ribs.rancher.io/rke2/"$version"/rke2-images-calico.linux-"$arch".tar.gz
+  wget $wget_opts https://prime.ribs.rancher.io/rke2/"$version"/rke2.linux-"$arch".tar.gz
+  wget $wget_opts https://prime.ribs.rancher.io/rke2/"$version"/sha256sum-"$arch".txt
   verify_sha256_from_manifest "rke2-images-core.linux-$arch.tar.gz" "sha256sum-$arch.txt"
   verify_sha256_from_manifest "rke2-images-canal.linux-$arch.tar.gz" "sha256sum-$arch.txt"
   verify_sha256_from_manifest "rke2-images-calico.linux-$arch.tar.gz" "sha256sum-$arch.txt"
