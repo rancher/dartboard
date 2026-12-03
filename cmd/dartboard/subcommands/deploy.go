@@ -571,7 +571,7 @@ func chartInstallGrafana(r *dart.Dart, cluster *tofu.Cluster) error {
 	chartGrafana := chart{
 		name:      chartNameGrafana,
 		namespace: nsTester,
-		path:      fmt.Sprintf("https://github.com/grafana/helm-charts/releases/download/grafana-%[1]s/grafana-%[1]s.tgz", r.ChartVariables.TesterGrafanaVersion),
+		path:      fmt.Sprintf("https://github.com/grafana-community/helm-charts/releases/download/grafana-%[1]s/grafana-%[1]s.tgz", r.ChartVariables.TesterGrafanaVersion),
 	}
 
 	clusterAdd, err := getAppAddressFor(*cluster)
