@@ -226,14 +226,15 @@ get_chart_versions() {
     
     # Use GitHub API to list directories in the charts folder
     # This avoids downloading the huge index.yaml
-    local api_url="https://api.github.com/repos/rancher/charts/contents/charts/${chart_name}?ref=${RELEASE_BRANCH}"
+    # assets/ holds the packaged charts; charts/ lags behind it and is gone on v2.16+ branches.
+    local api_url="https://api.github.com/repos/rancher/charts/contents/assets/${chart_name}?ref=${RELEASE_BRANCH}"
     
     local body
     body=$(fetch_ok_body "$api_url")
     [ -n "$body" ] || return 0
 
     local versions
-    versions=$(echo "$body" | jq -r '.[] | select(.type=="dir") | .name')
+    versions=$(echo "$body" | jq -r --arg p "${chart_name}-" '.[] | select(.type=="file") | .name | select(startswith($p) and endswith(".tgz")) | ltrimstr($p) | rtrimstr(".tgz")')
 
     if [ "$DEV_MODE" = true ]; then
         echo "$versions" | sort -V -r | head -n "$limit"
@@ -354,11 +355,11 @@ else
             # Construct URL to the Grafana subchart Chart.yaml
             # URL encoded + is %2B, but raw github handles + correctly usually.
             
-            GRAFANA_CHART_URL="https://raw.githubusercontent.com/rancher/charts/${RELEASE_BRANCH}/charts/rancher-monitoring/${m_ver}/charts/grafana/Chart.yaml"
+            GRAFANA_CHART_URL="https://raw.githubusercontent.com/rancher/charts/${RELEASE_BRANCH}/assets/rancher-monitoring/rancher-monitoring-${m_ver//+/%2B}.tgz"
             
-            CHART_YAML=$(curl -s "$GRAFANA_CHART_URL")
+            CHART_YAML=$(curl -sf "$GRAFANA_CHART_URL" | tar -xzOf - rancher-monitoring/charts/grafana/Chart.yaml 2>/dev/null || true)
             
-            if [[ "$CHART_YAML" == *"404: Not Found"* ]]; then
+            if [ -z "$CHART_YAML" ]; then
                  printf "%-35s | %-20s | %s\n" "$m_ver" "Not Found" "N/A"
             else
                 APP_VER=$(echo "$CHART_YAML" | grep "^appVersion:" | head -n 1 | awk '{print $2}' | tr -d '"')
