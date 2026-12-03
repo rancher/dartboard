@@ -332,12 +332,16 @@ if [ "$USE_DASHBOARDS" = true ]; then
     echo ""
     echo "--- Grafana Versions (Based on kube-prometheus-stack Versions) ---"
     if [ -n "$KPS_VERSIONS" ]; then
-        printf "%-35s | %s\n" "kube-prometheus-stack Ver" "Grafana Chart Ver"
-        printf "%-35s | %s\n" "-----------------------------------" "-----------------"
+        # kube-prometheus-stack pins the grafana chart from grafana-community; its index maps chart version -> Grafana appVersion.
+        GRAFANA_INDEX=$(curl -sf "https://grafana-community.github.io/helm-charts/index.yaml" || true)
+        printf "%-35s | %-20s | %s\n" "kube-prometheus-stack Ver" "Grafana App Ver" "Grafana Chart Ver"
+        printf "%-35s | %-20s | %s\n" "-----------------------------------" "--------------------" "-----------------"
         for k_ver in $KPS_VERSIONS; do
             KPS_CHART_URL="https://raw.githubusercontent.com/prometheus-community/helm-charts/kube-prometheus-stack-${k_ver}/charts/kube-prometheus-stack/Chart.yaml"
             GRAFANA_DEP_VER=$(curl -s "$KPS_CHART_URL" | grep -A1 -E '^[[:space:]]*- name: grafana$' | grep 'version:' | head -n 1 | awk '{print $2}' | tr -d '"')
-            printf "%-35s | %s\n" "$k_ver" "${GRAFANA_DEP_VER:-Not Found}"
+            # appVersion precedes version within each entry of the "grafana:" list.
+            GRAFANA_APP_VER=$(echo "$GRAFANA_INDEX" | awk -v v="$GRAFANA_DEP_VER" '/^  [a-z]/ {g=($1=="grafana:")} g && $1=="appVersion:" {a=$2} g && $1=="version:" && $2==v {print a; exit}' | tr -d '"')
+            printf "%-35s | %-20s | %s\n" "$k_ver" "${GRAFANA_APP_VER:-Not Found}" "${GRAFANA_DEP_VER:-Not Found}"
         done
     else
         echo "Skipping Grafana check (no kube-prometheus-stack versions found)."
