@@ -64,6 +64,7 @@ variable "network_config" {
     ssh_bastion_host: Public name of the SSH bastion host. null for publicly accessible instances
     ssh_bastion_user: User name for the SSH bastion host's OS
     ssh_bastion_key_path: Path of the private SSH key used to reach the bastion host
+    enable_ipv6: If false, force ipv6_address_count = 0 (overrides subnet IPv6 auto-assign)
   EOT
   type = object({
     availability_zone : string,
@@ -77,5 +78,6 @@ variable "network_config" {
     ssh_bastion_host : string,
     ssh_bastion_user : string,
     ssh_bastion_key_path : optional(string),
+    enable_ipv6 : optional(bool, true),
   })
 }

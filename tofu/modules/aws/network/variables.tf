@@ -67,3 +67,9 @@ variable "existing_vpc_name" {
   type        = string
   default     = null
 }
+
+variable "enable_ipv6" {
+  description = "Assign IPv6 addresses to EC2 instances. If false, instances get no IPv6 address even if the subnet auto-assigns one"
+  type        = bool
+  default     = true
+}
