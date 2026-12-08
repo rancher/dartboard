@@ -25,5 +25,6 @@ output "config" {
     ssh_bastion_host : module.bastion.public_name,
     ssh_bastion_user : var.ssh_bastion_user,
     ssh_bastion_key_path : var.ssh_private_key_path,
+    enable_ipv6 : var.enable_ipv6,
   }
 }

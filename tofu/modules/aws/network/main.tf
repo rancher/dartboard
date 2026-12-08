@@ -543,6 +543,7 @@ module "bastion" {
     ssh_bastion_host : null
     ssh_bastion_user : null
     ssh_bastion_key_path : null
+    enable_ipv6 : var.enable_ipv6
   }
 
   depends_on = [

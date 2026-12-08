@@ -3,7 +3,9 @@ resource "aws_instance" "instance" {
   instance_type     = var.node_module_variables.instance_type
   availability_zone = var.network_config.availability_zone
   key_name          = var.network_config.ssh_key_name
-  subnet_id         = var.public ? var.network_config.public_subnet_id : var.network_config.private_subnet_id
+  # null keeps the subnet default (auto-assign); 0 forces no IPv6 address
+  ipv6_address_count = var.network_config.enable_ipv6 ? null : 0
+  subnet_id          = var.public ? var.network_config.public_subnet_id : var.network_config.private_subnet_id
   vpc_security_group_ids = distinct(concat([
   var.public ? var.network_config.public_security_group_id : var.network_config.private_security_group_id], var.network_config.other_security_group_ids))
 
