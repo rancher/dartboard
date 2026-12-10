@@ -3,7 +3,7 @@ ARG K6_VERSION="2.4.0"
 # renovate: datasource=docker depName=grafana/k6 digestVersion=2.3.0
 ARG K6_IMAGE_DIGEST="sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
 # renovate: datasource=docker depName=golang
-ARG GOLANG_VERSION="1.27.4-alpine3.24"
+ARG GOLANG_VERSION="1.27.5-alpine3.24"
 # renovate: datasource=docker depName=golang digestVersion=1.27.1-alpine3.24
 ARG GOLANG_IMAGE_DIGEST="sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414"
 FROM golang:${GOLANG_VERSION}@${GOLANG_IMAGE_DIGEST} AS builder
