@@ -66,6 +66,23 @@ export function create(url, body, retry = true){
     return res
 }
 
+// merge-patches a k8s resource (no GET/resourceVersion needed, so no update conflicts)
+export function patch(url, body, params = {}){
+    const res = http.patch(url, JSON.stringify(body), Object.assign({}, params, {
+        headers: Object.assign({ 'Content-Type': 'application/merge-patch+json' }, params.headers),
+    }))
+
+    const success = check(res, {
+        'PATCH returns status 200': (r) => r.status === 200,
+    })
+
+    if (!success) {
+        console.error(`PATCH to ${url} failed. Status: ${res.status}, Body: ${res.body}, Request Headers: ${JSON.stringify(res.request.headers)}`);
+    }
+
+    return res
+}
+
 // deletes a k8s resource
 export function del(url){
     const res = http.del(url)
