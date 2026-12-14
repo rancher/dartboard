@@ -336,8 +336,8 @@ github.com/prometheus/procfs v0.21.1 h1:GljZCt+zSTS+NZq88cyQ1LjZ+RCHp3uVuabBWA5+
 github.com/prometheus/procfs v0.21.1/go.mod h1:aB55Cww9pdSJVHk0hUf0inxWyyjPogFIjmHKYgMKmtY=
 github.com/qase-tms/qase-go/pkg/qase-go v1.2.2 h1:zdLcRgdzh7XnmkSDKH8NdGPF8MiG7GFQkIFyIZj9+2A=
 github.com/qase-tms/qase-go/pkg/qase-go v1.2.2/go.mod h1:IhrNReQv94TUIxF/h/ShvH8+uIsGN5yMgffUGuApzXU=
-github.com/qase-tms/qase-go/qase-api-client v1.2.13 h1:vSWthc8eJuIsO0WFMEve9ozEJWz3NLo/tXq1bwrMDFM=
-github.com/qase-tms/qase-go/qase-api-client v1.2.13/go.mod h1:Za2AZQxuqkyc09vqHSlnceLjc40zFAAXMwhPPAMptMo=
+github.com/qase-tms/qase-go/qase-api-client v1.2.14 h1:Xomr0Z/q+Fjj2YRWoHGQaWLixmwrlI5AVyQbnV96exw=
+github.com/qase-tms/qase-go/qase-api-client v1.2.14/go.mod h1:Za2AZQxuqkyc09vqHSlnceLjc40zFAAXMwhPPAMptMo=
 github.com/qase-tms/qase-go/qase-api-v2-client v1.1.8 h1:+p64TAMF9/RSYBMtPBIU3ZbAGXKVxWrNDiKJLTEsSzA=
 github.com/qase-tms/qase-go/qase-api-v2-client v1.1.8/go.mod h1:qyIUXyT9ein6Ii2+IUW3R0eXWAJzVj44II05RRMR+wg=
 github.com/rancher/aks-operator v1.13.0-rc.4 h1:tc7p2gZmRg4c6VBwWTQJYwmh1hlN68kftjoBIdGCnqw=
