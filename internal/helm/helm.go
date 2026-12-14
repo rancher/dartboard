@@ -21,9 +21,25 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"github.com/rancher/dartboard/internal/vendored"
 )
+
+const installAttempts = 3
+
+// isTransient reports whether a helm error is a dropped API connection worth retrying.
+func isTransient(errMsg string) bool {
+	for _, s := range []string{"http2: client connection lost", "connection reset by peer", "unexpected EOF", "i/o timeout"} {
+		if strings.Contains(errMsg, s) {
+			return true
+		}
+	}
+
+	return false
+}
 
 func Install(kubecfg, chartLocation, releaseName, namespace string, vals map[string]any, extraArgs ...string) error {
 	args := []string{
@@ -53,18 +69,27 @@ func Install(kubecfg, chartLocation, releaseName, namespace string, vals map[str
 
 	args = append(args, extraArgs...)
 
-	cmd := vendored.Command("helm", args...)
+	for attempt := 1; ; attempt++ {
+		cmd := vendored.Command("helm", args...)
 
-	var errStream strings.Builder
+		var errStream strings.Builder
 
-	cmd.Stdout = os.Stdout
+		cmd.Stdout = os.Stdout
 
-	cmd.Stderr = &errStream
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%v", errStream.String())
+		cmd.Stderr = &errStream
+		if err := cmd.Run(); err != nil {
+			if attempt < installAttempts && isTransient(errStream.String()) {
+				logrus.Warnf("helm install of %q lost its API connection (attempt %d/%d), retrying", releaseName, attempt, installAttempts)
+				time.Sleep(10 * time.Second)
+
+				continue
+			}
+
+			return fmt.Errorf("%v", errStream.String())
+		}
+
+		return nil
 	}
-
-	return nil
 }
 
 // UninstallIfPresent removes a Helm release from the given namespace.

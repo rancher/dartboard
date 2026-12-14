@@ -341,6 +341,8 @@ func WaitForReadyCondition(kubePath, resource, name, namespace string, condition
 	args = append(args, "--for", fmt.Sprintf("condition=%s=true", condition), fmt.Sprintf("--timeout=%dm", minutes))
 
 	maxRetries := minutes * 30
+	connErrs := 0
+
 	for i := 1; i < maxRetries; i++ {
 		err = Exec(kubePath, log.Writer(), args...)
 		if err == nil {
@@ -350,12 +352,28 @@ func WaitForReadyCondition(kubePath, resource, name, namespace string, condition
 		if strings.Contains(err.Error(), fmt.Sprintf("%q not found", name)) {
 			log.Printf("resource %s/%s not available yet, retry %d/%d\n", namespace, name, i, maxRetries)
 			time.Sleep(2 * time.Second)
+		} else if isConnectionError(err.Error()) && connErrs < 30 { // ~6 min of failed connects, then give up
+			connErrs++
+
+			log.Printf("lost connection to the API server waiting for %s/%s, retry %d/%d\n", namespace, name, i, maxRetries)
+			time.Sleep(2 * time.Second)
 		} else {
 			return err
 		}
 	}
 
 	return err
+}
+
+// isConnectionError reports whether a kubectl error is a dropped or failed API connection worth retrying.
+func isConnectionError(errMsg string) bool {
+	for _, s := range []string{"Unable to connect to the server", "TLS handshake timeout", "http2: client connection lost", "connection reset by peer", "i/o timeout"} {
+		if strings.Contains(errMsg, s) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func GetK8sVersion(kubePath string) (string, error) {
