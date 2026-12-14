@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/sirupsen/logrus"
 	yaml "go.yaml.in/yaml/v3"
@@ -12,13 +13,30 @@ import (
 // ClusterStatus holds the state of each cluster.
 type ClusterStatus struct {
 	Name        string `yaml:"name"`
+	RancherName string `yaml:"rancher_name,omitempty"`
+	Stage       Stage  `yaml:"stage"`
 	New         bool   `yaml:"new"`
 	Infra       bool   `yaml:"infra"`
 	Created     bool   `yaml:"created"`
 	Imported    bool   `yaml:"imported"`
 	Provisioned bool   `yaml:"provisioned"`
 	Registered  bool   `yaml:"registered"`
-	Stage       Stage  `yaml:"stage"`
+}
+
+// ProvisionedRancherNames returns, sorted, the Rancher cluster names recorded
+// for clusters that finished provisioning.
+func ProvisionedRancherNames(statuses map[string]*ClusterStatus) []string {
+	names := []string{}
+
+	for _, cs := range statuses {
+		if cs != nil && cs.Provisioned && cs.RancherName != "" {
+			names = append(names, cs.RancherName)
+		}
+	}
+
+	sort.Strings(names)
+
+	return names
 }
 
 const ClustersStateFile = "clusters_state.yaml"
