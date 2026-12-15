@@ -12,11 +12,16 @@ fi
 
 POSITIONAL_ARGS=()
 DEV_MODE=false
+PRIME_MODE=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
     --dev)
       DEV_MODE=true
+      shift # past argument
+      ;;
+    --prime)
+      PRIME_MODE=true
       shift # past argument
       ;;
     *)
@@ -29,8 +34,9 @@ done
 set -- "${POSITIONAL_ARGS[@]}" # restore positional parameters
 
 if [ -z "$1" ]; then
-    echo "Usage: $0 <rancher-version> [--dev]"
+    echo "Usage: $0 <rancher-version> [--dev] [--prime]"
     echo "Example: $0 v2.14.0 --dev"
+    echo "  --prime  also check the Rancher Prime chart repo (https://charts.rancher.com/server-charts/prime)"
     exit 1
 fi
 
@@ -56,6 +62,7 @@ fi
 echo "=================================================="
 echo "Rancher Version: $RANCHER_VERSION"
 echo "Dev Mode: $DEV_MODE"
+echo "Prime Mode: $PRIME_MODE"
 echo "=================================================="
 
 # --- Rancher Helm Repository ---
@@ -115,6 +122,59 @@ if [[ "$VERSION_NUM" == *-rc* ]]; then
         echo "Set chart_variables.rancher_chart_repo_override to $HEAD_BASE/rancher- and rancher_version to the desired head version"
     else
         echo "No $RC_BASE-<commit>-head chart found in $HEAD_BASE (or network check failed)."
+    fi
+fi
+
+# Prime ships versions the community repos never get (e.g. later patch releases of older minors).
+if [ "$PRIME_MODE" = true ]; then
+    PRIME_BASE="https://charts.rancher.com/server-charts/prime"
+    echo ""
+    echo "--- Rancher Prime Helm Repository ($PRIME_BASE) ---"
+    PRIME_INDEX=$(curl -sf --max-time 30 "$PRIME_BASE/index.yaml" || true)
+    # Only the "rancher:" entry: dartboard installs $PRIME_BASE/rancher-<version>.tgz.
+    PRIME_VERSIONS=$(echo "$PRIME_INDEX" \
+        | awk '/^  [a-z]/ {r=($1=="rancher:")} r && $1=="version:" {print $2}' | tr -d '"' | sort -V -r)
+    if [ -z "$PRIME_VERSIONS" ]; then
+        echo "Not verified: could not read $PRIME_BASE/index.yaml (network check failed?)."
+    else
+        if echo "$PRIME_VERSIONS" | grep -qxF "$VERSION_NUM"; then
+            echo "Verified: rancher-${VERSION_NUM}.tgz is available in prime."
+            echo "Set chart_variables.force_prime_registry: true to install it from prime."
+        else
+            echo "rancher-${VERSION_NUM}.tgz is NOT in the prime repo."
+        fi
+        echo ""
+        echo "--- Rancher Prime $MAJOR_MINOR Versions (Top 5$([ "$DEV_MODE" = true ] || echo " Stable")) ---"
+        # Prime also carries hotfix/debug builds; only plain X.Y.Z counts as stable.
+        MINOR_VERSIONS=$(echo "$PRIME_VERSIONS" | awk -v p="${MAJOR_MINOR}." 'index($0, p)==1')
+        if [ "$DEV_MODE" != true ]; then
+            MINOR_VERSIONS=$(echo "$MINOR_VERSIONS" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true)
+        fi
+        if [ -z "$MINOR_VERSIONS" ]; then
+            echo "No $MAJOR_MINOR versions found in prime."
+        else
+            echo "$MINOR_VERSIONS" | head -n 5
+        fi
+    fi
+
+    # Dev builds of a prime version (<version>-<commit>-head, hotfix, debug) live mostly in the optimus staging repos.
+    if [ "$DEV_MODE" = true ]; then
+        echo ""
+        echo "--- Rancher Prime Dev Builds of $VERSION_NUM (Newest 10) ---"
+        PRIME_DEV=""
+        for base in "$PRIME_BASE" "https://charts.optimus.rancher.io/server-charts/latest" "https://charts.optimus.rancher.io/server-charts/alpha"; do
+            if [ "$base" = "$PRIME_BASE" ]; then index="$PRIME_INDEX"; else index=$(curl -sf --max-time 30 "$base/index.yaml" || true); fi
+            # created precedes version in each index entry; ISO timestamps sort lexically.
+            PRIME_DEV+=$(echo "$index" | awk -v p="${VERSION_NUM}-" -v b="$base" \
+                '/^  [a-z]/ {r=($1=="rancher:")} r && $1=="created:" {t=$2} r && $1=="version:" && index($2, p)==1 {print t, $2, b}')$'\n'
+        done
+        PRIME_DEV=$(echo "$PRIME_DEV" | grep -v '^$' | sort -r | head -n 10 | awk '{print $2, $3}' || true)
+        if [ -z "$PRIME_DEV" ]; then
+            echo "No ${VERSION_NUM}-* builds found in prime or optimus (or network check failed)."
+        else
+            echo "$PRIME_DEV" | awk '{printf "%-35s %s\n", $1, $2}'
+            echo "Set chart_variables.rancher_chart_repo_override to <repo>/rancher- and rancher_version to the desired build"
+        fi
     fi
 fi
 echo ""
