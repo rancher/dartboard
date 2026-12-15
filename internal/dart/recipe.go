@@ -38,15 +38,19 @@ type ClusterTemplate struct {
 }
 
 type ChartVariables struct {
-	RancherValues               string           `yaml:"rancher_values"`
-	CertManagerVersion          string           `yaml:"cert_manager_version"`
-	RancherAppsRepoOverride     string           `yaml:"rancher_apps_repo_override"`
-	RancherMonitoringVersion    string           `yaml:"rancher_monitoring_version"`
-	KubePrometheusStackVersion  string           `yaml:"kube_prometheus_stack_version"`
-	MonitoringDashboardsVersion string           `yaml:"rancher_monitoring_dashboards_version"`
-	GrafanaAdminPassword        string           `yaml:"grafana_admin_password"`
-	AdminPassword               string           `yaml:"admin_password"`
-	RancherVersion              string           `yaml:"rancher_version"`
+	RancherValues               string `yaml:"rancher_values"`
+	CertManagerVersion          string `yaml:"cert_manager_version"`
+	RancherAppsRepoOverride     string `yaml:"rancher_apps_repo_override"`
+	RancherMonitoringVersion    string `yaml:"rancher_monitoring_version"`
+	KubePrometheusStackVersion  string `yaml:"kube_prometheus_stack_version"`
+	MonitoringDashboardsVersion string `yaml:"rancher_monitoring_dashboards_version"`
+	GrafanaAdminPassword        string `yaml:"grafana_admin_password"`
+	AdminPassword               string `yaml:"admin_password"`
+	RancherVersion              string `yaml:"rancher_version"`
+	// RancherUpgradeVersion, when set, upgrades Rancher in place to this chart
+	// version (`helm upgrade --reset-then-reuse-values`) after the downstream
+	// clusters are imported, instead of leaving it at RancherVersion.
+	RancherUpgradeVersion       string           `yaml:"rancher_upgrade_version"`
 	RancherChartRepoOverride    string           `yaml:"rancher_chart_repo_override"`
 	RancherImageOverride        string           `yaml:"rancher_image_override"`
 	TesterGrafanaVersion        string           `yaml:"tester_grafana_version"`
@@ -58,6 +62,9 @@ type ChartVariables struct {
 	EnableIPv6                  bool             `yaml:"enable_ipv6"`
 	DownstreamRancherMonitoring bool             `yaml:"downstream_rancher_monitoring"`
 	ForcePrimeRegistry          bool             `yaml:"force_prime_registry"`
+	// RancherDevSettings adds Dartboard's CATTLE_DEV_MODE and livenessProbe
+	// overrides (default true); false runs Rancher with the chart's defaults for both.
+	RancherDevSettings bool `yaml:"rancher_dev_settings"`
 }
 
 type TestVariables struct {
@@ -75,6 +82,7 @@ func defaultDart() Dart {
 		ChartVariables: ChartVariables{
 			EnableIPv6:                  false,
 			RancherReplicas:             1,
+			RancherDevSettings:          true,
 			DownstreamRancherMonitoring: false,
 			AdminPassword:               "adminadminadmin",
 			RancherVersion:              "2.9.1",
@@ -116,6 +124,7 @@ func Parse(path string) (*Dart, error) {
 	log.Printf("\nTofu variables: \n%v\n", string(tofuVars))
 
 	result.ChartVariables.RancherVersion = normalizeVersion(result.ChartVariables.RancherVersion)
+	result.ChartVariables.RancherUpgradeVersion = normalizeVersion(result.ChartVariables.RancherUpgradeVersion)
 	result.ChartVariables.RancherMonitoringVersion = normalizeVersion(result.ChartVariables.RancherMonitoringVersion)
 	result.ChartVariables.KubePrometheusStackVersion = normalizeVersion(result.ChartVariables.KubePrometheusStackVersion)
 	result.ChartVariables.MonitoringDashboardsVersion = normalizeVersion(result.ChartVariables.MonitoringDashboardsVersion)
