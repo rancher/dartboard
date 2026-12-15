@@ -172,8 +172,96 @@ func Deploy(ctx context.Context, cli *cli.Command) error {
 			return err
 		}
 	}
+	// Upgrade last, with downstream clusters attached, like an operator's in-place upgrade.
+	if !cli.Bool(ArgSkipCharts) && r.ChartVariables.RancherUpgradeVersion != "" {
+		if err = upgradeRancher(r, &upstream); err != nil {
+			return err
+		}
+	}
 
 	return GetAccess(ctx, cli)
+}
+
+// rancherAlreadyUpgraded reports whether the Rancher release is already on
+// rancher_upgrade_version, so a re-run does not downgrade it to rancher_version.
+func rancherAlreadyUpgraded(r *dart.Dart, cluster *tofu.Cluster) (bool, error) {
+	if r.ChartVariables.RancherUpgradeVersion == "" {
+		return false, nil
+	}
+
+	deployed, err := helm.DeployedChart(cluster.Kubeconfig, chartNameRancher, nsCattleSystem)
+	if err != nil {
+		return false, err
+	}
+
+	return deployed == chartNameRancher+"-"+r.ChartVariables.RancherUpgradeVersion, nil
+}
+
+// upgradeRancher upgrades the Rancher release in place to rancher_upgrade_version
+// with --reset-then-reuse-values: new chart defaults plus the previous release's
+// user-supplied values. Only the image is overridden, because Dartboard pins
+// image.tag at install time and that pin would otherwise carry over.
+func upgradeRancher(r *dart.Dart, cluster *tofu.Cluster) error {
+	version := r.ChartVariables.RancherUpgradeVersion
+	upgrade := chart{name: chartNameRancher, namespace: nsCattleSystem, path: rancherChartPath(r, version)}
+
+	logrus.Infof("Upgrading Rancher in place from %s to %s (--reset-then-reuse-values)", r.ChartVariables.RancherVersion, version)
+
+	if err := chartInstall(cluster.Kubeconfig, upgrade, rancherUpgradeVals(r), "--reset-then-reuse-values"); err != nil {
+		return err
+	}
+
+	// `available` stays true during a rolling update, so wait for the rollout itself.
+	if err := kubectl.Exec(cluster.Kubeconfig, os.Stdout, "rollout", "status", "deployment/"+chartNameRancher,
+		"--namespace="+nsCattleSystem, "--timeout=30m"); err != nil {
+		return fmt.Errorf("waiting for Rancher %s rollout: %w", version, err)
+	}
+
+	return kubectl.WaitRancher(cluster.Kubeconfig)
+}
+
+// rancherUpgradeVals overrides only the image for the upgrade version.
+func rancherUpgradeVals(r *dart.Dart) map[string]any {
+	version := r.ChartVariables.RancherUpgradeVersion
+	image := map[string]any{"tag": "v" + version}
+	vals := map[string]any{"image": image}
+
+	if r.ChartVariables.RancherImageOverride != "" {
+		vals["rancherImage"] = r.ChartVariables.RancherImageOverride
+	} else {
+		image["repository"] = rancherImageRepository(version)
+	}
+
+	return vals
+}
+
+// rancherImageRepository returns the server image repository: renamed to rancher-server from 2.16.
+func rancherImageRepository(version string) string {
+	if major, minor := rancherMajorMinor(version); major > 2 || (major == 2 && minor >= 16) {
+		return "rancher/rancher-server"
+	}
+
+	return "rancher/rancher"
+}
+
+// rancherMajorMinor parses "[v]MAJOR[.MINOR[...]]"; missing or non-numeric parts yield 0.
+func rancherMajorMinor(version string) (major, minor int) {
+	parts := strings.SplitN(strings.TrimPrefix(version, "v"), ".", 3)
+
+	major, _ = strconv.Atoi(parts[0])
+	if len(parts) < 2 {
+		return major, 0
+	}
+
+	// leading digits only, so "2.16-head" yields 16
+	digits := parts[1]
+	if end := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+		digits = digits[:end]
+	}
+
+	minor, _ = strconv.Atoi(digits)
+
+	return major, minor
 }
 
 // applyTofuChanges applies or outputs Terraform/Tofu changes
@@ -214,7 +302,14 @@ func installUpstreamCharts(r *dart.Dart, rancherImageTag string, upstream *tofu.
 		return err
 	}
 
-	if err := chartInstallRancher(r, rancherImageTag, upstream); err != nil {
+	upgraded, err := rancherAlreadyUpgraded(r, upstream)
+	if err != nil {
+		return err
+	}
+
+	if upgraded {
+		logrus.Infof("Rancher is already at upgrade version %s, not reinstalling %s", r.ChartVariables.RancherUpgradeVersion, r.ChartVariables.RancherVersion)
+	} else if err := chartInstallRancher(r, rancherImageTag, upstream); err != nil {
 		return err
 	}
 
@@ -388,7 +483,8 @@ func certManagerMajorMinor(version string) (int, int, bool) {
 	return major, minor, majorErr == nil && minorErr == nil
 }
 
-func chartInstallRancher(r *dart.Dart, rancherImageTag string, cluster *tofu.Cluster) error {
+// rancherChartPath returns the Rancher chart URL for the given chart version.
+func rancherChartPath(r *dart.Dart, version string) string {
 	var rancherRepo string
 
 	if r.ChartVariables.RancherChartRepoOverride != "" {
@@ -397,7 +493,7 @@ func chartInstallRancher(r *dart.Dart, rancherImageTag string, cluster *tofu.Clu
 		baseRepo := "https://releases.rancher.com/server-charts/"
 
 		// otherwise, if one of "alpha", or "latest"
-		if strings.Contains(r.ChartVariables.RancherVersion, "alpha") {
+		if strings.Contains(version, "alpha") {
 			rancherRepo = baseRepo + "alpha/rancher-"
 		} else {
 			rancherRepo = baseRepo + "latest/rancher-"
@@ -409,10 +505,14 @@ func chartInstallRancher(r *dart.Dart, rancherImageTag string, cluster *tofu.Clu
 		}
 	}
 
+	return rancherRepo + version + ".tgz"
+}
+
+func chartInstallRancher(r *dart.Dart, rancherImageTag string, cluster *tofu.Cluster) error {
 	chartRancher := chart{
 		name:      chartNameRancher,
 		namespace: nsCattleSystem,
-		path:      rancherRepo + r.ChartVariables.RancherVersion + ".tgz",
+		path:      rancherChartPath(r, r.ChartVariables.RancherVersion),
 	}
 
 	clusterAdd, err := getAppAddressFor(*cluster)
@@ -434,14 +534,17 @@ func chartInstallRancher(r *dart.Dart, rancherImageTag string, cluster *tofu.Clu
 			"name":  "CATTLE_PROMETHEUS_METRICS",
 			"value": "true",
 		},
-		{
-			"name":  "CATTLE_DEV_MODE",
-			"value": "true",
-		},
 	}
+	if r.ChartVariables.RancherDevSettings {
+		extraEnv = append(extraEnv, map[string]any{"name": "CATTLE_DEV_MODE", "value": "true"})
+	}
+
 	extraEnv = append(extraEnv, r.ChartVariables.ExtraEnvironmentVariables...)
 
 	chartVals := getRancherValsJSON(r.ChartVariables.RancherImageOverride, rancherImageTag, r.ChartVariables.AdminPassword, rancherClusterName, extraEnv, r.ChartVariables.RancherReplicas)
+	if !r.ChartVariables.RancherDevSettings {
+		delete(chartVals, "livenessProbe")
+	}
 
 	var extraArgs []string
 

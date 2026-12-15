@@ -99,3 +99,32 @@ func UninstallIfPresent(kubecfg, releaseName, namespace string) error {
 
 	return nil
 }
+
+// DeployedChart returns the chart ("name-version") of a release in the given
+// namespace, or "" if the release does not exist.
+func DeployedChart(kubecfg, releaseName, namespace string) (string, error) {
+	cmd := vendored.Command("helm", "--kubeconfig="+kubecfg, "list", "--namespace="+namespace,
+		"--filter=^"+releaseName+"$", "--output=json")
+
+	var out, errStream strings.Builder
+
+	cmd.Stdout = &out
+	cmd.Stderr = &errStream
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("helm list %q: %v: %s", releaseName, err, errStream.String())
+	}
+
+	var releases []struct {
+		Chart string `json:"chart"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &releases); err != nil {
+		return "", fmt.Errorf("parsing helm list output: %w", err)
+	}
+
+	if len(releases) == 0 {
+		return "", nil
+	}
+
+	return releases[0].Chart, nil
+}
