@@ -34,10 +34,16 @@ const listVUs = Number(__ENV.VUS || 5)
 // https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/arrival-rate-vu-allocation/#pre-allocation-in-arrival-rate-executors
 const changeVUs = Number(__ENV.PRE_ALLOCATED_VUS || 5)
 const duration = (__ENV.DURATION || '2h')
+// Thresholds and scenario timings are derived from whole minutes of duration, so anything under 1m (or unparseable) is invalid
+if (parseDurationToMinutes(duration) < 1) {
+  throw new Error(`DURATION must be at least 1m, got "${duration}"`)
+}
 // Collect diagnostics every duration/4 minutes by default
 const diagnosticsInterval = (__ENV.DIAGNOSTICS_INTERVAL || `${parseDurationToMinutes(duration)/4}m`); // # time unit
 // 2 requests per iteration (for change() func), so iteration rate is 1/2 of request rate
 const changeIPS = (__ENV.TARGET_RPS || 10) / 2
+// Ceiling for one during-churn diagnostics pass; calibrate to the dataset's pre-churn pass time
+const diagnosticsP95Ms = Number(__ENV.DIAGNOSTICS_P95_MS || 10000)
 
 // Metrics
 const diagnosticsBeforeGauge = new Gauge('diagnostics_before_churn');
@@ -136,8 +142,10 @@ export const options = {
     checks: ['rate>0.98'], // Overall correctness across test
     'checks{scenario:change}': ['rate>0.95'], // 95% success rate
     'checks{scenario:list}': ['rate>0.95'], // 95% success rate
-    'diagnostics_during_churn{scenario:duringChurnDiagnostics}': ['p(95)<=5000'], // 95% of diagnostic runs finish within 5s
-    churn_operations_total: [`count>=${changeIPS * parseInt(duration) * 0.9}`], // At least 90% of target ops
+    // A diagnostics pass is ~20 sequential requests incl. an unpaginated configmap list; with 5000 configmaps the pre-churn pass alone takes ~7.3s
+    'diagnostics_during_churn{scenario:duringChurnDiagnostics}': [`p(95)<=${diagnosticsP95Ms}`],
+    // At least 90% of target ops: iterations/s * seconds * 2 ops (create + delete) per iteration
+    churn_operations_total: [`count>=${changeIPS * parseDurationToMinutes(duration) * 60 * 2 * 0.9}`],
   }
 };
 
