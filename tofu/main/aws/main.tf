@@ -9,6 +9,7 @@ module "network" {
   region                     = var.region
   availability_zone          = var.availability_zone
   existing_vpc_name          = var.existing_vpc_name
+  enable_ipv6                = var.enable_ipv6
   bastion_host_ami           = length(var.bastion_host_ami) > 0 ? var.bastion_host_ami : null
   bastion_host_instance_type = var.bastion_host_instance_type
   bastion_volume_size        = var.bastion_volume_size
