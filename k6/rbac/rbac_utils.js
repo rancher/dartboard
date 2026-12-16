@@ -284,7 +284,7 @@ export function createGlobalRoleBinding(baseUrl, params, userId, roles = ["user"
 }
 
 
-export function createPRTB(baseUrl, cookies, description = "Dartboard", projectId, roleTemplateId, userId) {
+export function createPRTB(baseUrl, cookies, description = "Dartboard", projectId, roleTemplateId, userId, recordCheck = true) {
   const res = http.post(
     `${baseUrl}/v3/projectroletemplatebindings`,
     JSON.stringify({
@@ -306,11 +306,17 @@ export function createPRTB(baseUrl, cookies, description = "Dartboard", projectI
     }
   )
 
-  check(res, {
-    '/v3/projectroletemplatebindings returns status 201 or 404': (r) => r.status === 201 || r.status === 404,
-  })
+  if (recordCheck) {
+    checkPRTB(res)
+  }
 
   return res
+}
+
+export function checkPRTB(res) {
+  return check(res, {
+    '/v3/projectroletemplatebindings returns status 201 or 404': (r) => r.status === 201 || r.status === 404,
+  })
 }
 
 export function createCRTB(baseUrl, cookies, description = "Dartboard", clusterId, roleTemplateId, userId) {
