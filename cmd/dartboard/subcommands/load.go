@@ -48,6 +48,13 @@ func Load(ctx context.Context, cli *cli.Command) error {
 		return err
 	}
 
+	// fail before any k6 run: every user creation would be rejected with a 422
+	if r.TestVariables.TestUsers > 0 {
+		if err := validateUserPassword(r.ChartVariables.UserPassword); err != nil {
+			return err
+		}
+	}
+
 	clusters, _, err := tf.ParseOutputs()
 	if err != nil {
 		return err
@@ -126,6 +133,17 @@ func loadConfigMapAndSecrets(r *dart.Dart, kubeconfig string, clusterName string
 
 	if err := kubectl.K6run(kubeconfig, "generic/create_k8s_resources.js", envVars, tags, true, clusterData.KubernetesAddresses.Tunnel, false); err != nil {
 		return fmt.Errorf("failed loading ConfigMaps and Secrets on cluster %q: %w", clusterName, err)
+	}
+
+	return nil
+}
+
+// minUserPasswordLength is Rancher's default minimum password length.
+const minUserPasswordLength = 12
+
+func validateUserPassword(pw string) error {
+	if len(pw) < minUserPasswordLength {
+		return fmt.Errorf("chart_variables.user_password must be at least %d characters (Rancher's minimum password length), got %d", minUserPasswordLength, len(pw))
 	}
 
 	return nil
