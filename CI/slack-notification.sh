@@ -63,8 +63,111 @@ append_field() {
 	fi
 }
 
+# Build a Slack-formatted link to the current build, shared by the start and stage messages.
+slack_build_link() {
+	local build_number="${BUILD_NUMBER:-Unknown}"
+	local build_url="${BUILD_URL:-}"
+	local build_link="#${build_number}"
+
+	if [ "$build_number" = "Unknown" ]; then
+		build_link="link"
+	fi
+	if [ -n "$build_url" ]; then
+		build_link="<$build_url|$build_link>"
+	fi
+
+	printf '%s' "$build_link"
+}
+
+# Build a Slack link to the Qase test run. Prefer QASE_RUN_URL, otherwise derive it
+# from the project and run ID using the same format as qase-k6-cli runstats.
+slack_qase_link() {
+	local qase_url="${QASE_RUN_URL:-}"
+	local project="${QASE_TESTOPS_PROJECT:-}"
+	local run_id="${QASE_TESTOPS_RUN_ID:-}"
+
+	if [ -z "$qase_url" ]; then
+		project=$(printf '%s' "$project" | tr -cd 'a-zA-Z0-9_-')
+		run_id=$(printf '%s' "$run_id" | tr -cd '0-9')
+		if [ -n "$project" ] && [ -n "$run_id" ]; then
+			qase_url="https://app.qase.io/run/${project}/dashboard/${run_id}"
+		fi
+	fi
+
+	if [ -z "$qase_url" ]; then
+		return
+	fi
+
+	printf '<%s|%s>' "$qase_url" "${qase_url##*/}"
+}
+
+# Start-of-build message: Qase run link, Rancher/Kubernetes versions, and start timestamp.
+send_jenkins_e2e_start() {
+	local slack_bot_token="${DARTBOARD_SLACK_BOT_TOKEN:-}"
+	local slack_channel="${DARTBOARD_SLACK_CHANNEL:-}"
+	local build_link
+	build_link=$(slack_build_link)
+
+	local message="🚀 Build - ${build_link} - STARTED\n"
+
+	message+=$(append_field "Qase Test Run" "$(slack_qase_link)")
+	message+=$(append_field "Rancher" "${RANCHER_VERSION:-}")
+	message+=$(append_field "Kubernetes" "${KUBERNETES_VERSION:-}")
+	message+="• *Started:* $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+
+	echo "Sending Slack start notification..."
+	if send_slack_notification "STARTED" "$message" "$slack_bot_token" "$slack_channel"; then
+		echo "Slack start notification sent successfully"
+		return 0
+	fi
+	echo "Failed to send Slack start notification"
+	return 1
+}
+
+# Per-stage update: stage name and result.
+send_jenkins_e2e_stage() {
+	local slack_bot_token="${DARTBOARD_SLACK_BOT_TOKEN:-}"
+	local slack_channel="${DARTBOARD_SLACK_CHANNEL:-}"
+	local stage="${SLACK_STAGE:-Unknown}"
+	local status="${SLACK_STAGE_STATUS:-UNKNOWN}"
+	local build_link
+	build_link=$(slack_build_link)
+
+	local emoji="🔵"
+	local status_text="$status"
+
+	case "$status" in
+		SUCCESS | PASSED)
+			emoji="✅"
+			status_text="SUCCESS"
+			;;
+		UNSTABLE)
+			emoji="⚠️"
+			status_text="UNSTABLE"
+			;;
+		FAILURE | FAILED)
+			emoji="❌"
+			status_text="FAILED"
+			;;
+		ABORTED)
+			emoji="❌"
+			status_text="ABORTED"
+			;;
+	esac
+
+	local message="${emoji} Build - ${build_link} - Stage: ${stage} - ${status_text}\n"
+
+	echo "Sending Slack stage notification for ${stage}..."
+	if send_slack_notification "$status" "$message" "$slack_bot_token" "$slack_channel"; then
+		echo "Slack stage notification sent successfully"
+		return 0
+	fi
+	echo "Failed to send Slack stage notification"
+	return 1
+}
+
 # Main execution
-send_jenkins_e2e_notification() {
+send_jenkins_e2e_summary() {
 	local build_status="$1"
 	local build_number="${BUILD_NUMBER:-Unknown}"
 	local build_url="${BUILD_URL:-}"
@@ -172,5 +275,16 @@ send_jenkins_e2e_notification() {
 	fi
 }
 
-# Execute main function with build status
-send_jenkins_e2e_notification "$1"
+# Dispatch on SLACK_MODE: start | stage | summary (default).
+mode="${SLACK_MODE:-summary}"
+case "$mode" in
+	start)
+		send_jenkins_e2e_start
+		;;
+	stage)
+		send_jenkins_e2e_stage
+		;;
+	*)
+		send_jenkins_e2e_summary "${1:-${SLACK_BUILD_STATUS:-UNKNOWN}}"
+		;;
+esac

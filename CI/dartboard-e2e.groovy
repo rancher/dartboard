@@ -41,9 +41,68 @@ def choiceParameters(command, deploymentIdValue) {
   ]
 }
 
+def extractYamlValue(List lines, String key) {
+  def line = lines.find { it.trim().startsWith("${key}:") }
+  return line ? line.split(':', 2)[1].split('#')[0].replaceAll(/["'\s]/, '') : ''
+}
+
+def slackNotify(String mode, String stage = '', String status = '') {
+  if (!params.SLACK_NOTIFICATION) {
+    echo "Slack ${mode} notification skipped: SLACK_NOTIFICATION is false."
+    return
+  }
+  if (mode == 'stage' && !params.SLACK_STAGE_UPDATES) {
+    return
+  }
+  try {
+    withCredentials([
+      string(credentialsId: 'DARTBOARD_SLACK_BOT_TOKEN', variable: 'DARTBOARD_SLACK_BOT_TOKEN'),
+      string(credentialsId: 'DARTBOARD_SLACK_CHANNEL', variable: 'DARTBOARD_SLACK_CHANNEL')
+    ]) {
+      withEnv([
+        "SLACK_MODE=${mode}",
+        "SLACK_STAGE=${stage}",
+        "SLACK_STAGE_STATUS=${status}",
+        "QASE_RUN_URL=${env.QASE_RUN_URL ?: ''}",
+        "RANCHER_VERSION=${env.RANCHER_VERSION ?: ''}",
+        "KUBERNETES_VERSION=${env.KUBERNETES_VERSION ?: ''}"
+      ]) {
+        def code = sh(script: 'bash CI/slack-notification.sh', returnStatus: true)
+        if (code != 0) {
+          echo "Slack ${mode} notification failed with exit code ${code}."
+        }
+      }
+    }
+  } catch (Throwable t) {
+    echo "Slack ${mode} notification failed: ${t.class.name}: ${t.message}"
+  }
+}
+
 pipeline {
   agent { label 'jenkins-qa-jenkins-agent' }
   stages {
+    stage('Notify Start') {
+      steps {
+        script {
+          def dartLines = params.DART_FILE ? params.DART_FILE.readLines() : []
+          if (!env.RANCHER_VERSION) {
+            env.RANCHER_VERSION = extractYamlValue(dartLines, 'rancher_version') ?:
+                                  extractYamlValue(dartLines, 'rancher_image_tag')
+          }
+          if (!env.KUBERNETES_VERSION) {
+            env.KUBERNETES_VERSION = extractYamlValue(dartLines, 'distro_version') ?:
+                                     extractYamlValue(dartLines, 'kubernetes_version')
+          }
+          def project = (params.QASE_TESTOPS_PROJECT ?: 'BULLSEYE').replaceAll(/[^a-zA-Z0-9_-]/, '')
+          def runId = (params.QASE_TESTOPS_RUN_ID ?: '').replaceAll(/[^0-9]/, '')
+          if (!env.QASE_RUN_URL && project && runId) {
+            env.QASE_RUN_URL = "https://app.qase.io/run/${project}/dashboard/${runId}"
+          }
+          slackNotify('start')
+        }
+      }
+    }
+
     stage('Deploy') {
       steps {
         script {
@@ -83,12 +142,8 @@ pipeline {
 
           // Extract deployment and cluster version configuration
           def dartLines = readFile(artifactPath).readLines()
-          def extractYamlValue = { String key ->
-            def line = dartLines.find { it.trim().startsWith("${key}:") }
-            line ? line.split(':', 2)[1].split('#')[0].replaceAll(/["'\s]/, '') : ''
-          }
 
-          deploymentId = extractYamlValue('project_name')
+          deploymentId = extractYamlValue(dartLines, 'project_name')
 
           // Store and display initial project_name as deploymentId in environment
           env.DEPLOYMENT_ID = deploymentId
@@ -98,14 +153,19 @@ pipeline {
             error("Deploy artifact did not contain a resolved project_name as deploymentId: ${deploymentId}")
           }
 
-          env.RANCHER_VERSION = extractYamlValue('rancher_version') ?: extractYamlValue('rancher_image_tag')
-          env.KUBERNETES_VERSION = extractYamlValue('distro_version') ?: extractYamlValue('kubernetes_version')
+          env.RANCHER_VERSION = extractYamlValue(dartLines, 'rancher_version') ?: extractYamlValue(dartLines, 'rancher_image_tag')
+          env.KUBERNETES_VERSION = extractYamlValue(dartLines, 'distro_version') ?: extractYamlValue(dartLines, 'kubernetes_version')
           if (env.RANCHER_VERSION || env.KUBERNETES_VERSION) {
             echo "Resolved versions - Rancher: ${env.RANCHER_VERSION ?: 'Unknown'}, Kubernetes: ${env.KUBERNETES_VERSION ?: 'Unknown'}"
           }
 
           currentBuild.description = "Rancher ${env.RANCHER_VERSION}"
           deploymentCreated = true
+        }
+      }
+      post {
+        always {
+          script { slackNotify('stage', 'Deploy', currentBuild.currentResult) }
         }
       }
     }
@@ -137,6 +197,11 @@ pipeline {
           }
         }
       }
+      post {
+        always {
+          script { slackNotify('stage', 'Load', currentBuild.currentResult) }
+        }
+      }
     }
 
     stage('Stabilize') {
@@ -147,11 +212,22 @@ pipeline {
         echo "Pausing for ${params.STABILITY_DELAY} minutes before starting tests..."
         sleep time: params.STABILITY_DELAY.toInteger(), unit: 'MINUTES'
       }
+      post {
+        always {
+          script { slackNotify('stage', 'Stabilize', currentBuild.currentResult) }
+        }
+      }
     }
 
     stage('Test') {
       steps {
         script {
+          def qaseProject = (params.QASE_TESTOPS_PROJECT ?: '').trim()
+          def qaseRunId = (params.QASE_TESTOPS_RUN_ID ?: '').trim()
+          if (!qaseProject || !qaseRunId) {
+            echo "WARNING: Test stage requires both QASE_TESTOPS_PROJECT and QASE_TESTOPS_RUN_ID, but one or both are empty. Skipping Test stage."
+            return
+          }
           try {
             def targetDeploymentId = params.DEPLOYMENT_ID ?: env.DEPLOYMENT_ID ?: deploymentId
             if (!targetDeploymentId) {
@@ -178,6 +254,11 @@ pipeline {
             echo "Qase Test Suite stage failed with error: ${t.class.name}: ${t.message}"
             throw t
           }
+        }
+      }
+      post {
+        always {
+          script { slackNotify('stage', 'Test', currentBuild.currentResult) }
         }
       }
     }
