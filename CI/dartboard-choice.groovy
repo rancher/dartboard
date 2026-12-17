@@ -249,9 +249,19 @@ else
   echo "Warning: No config zip file found in S3 artifacts."
 fi
 """
+              // Decide state presence on the agent, not from restore.sh's exit code (unzip itself exits 3 on corrupt zips).
+              def hasState = sh(script: "find ${artifactsDir} -name 'tfstate-*.zip' | grep -q .", returnStatus: true) == 0
+              if (!hasState) {
+                sh "rm -rf ${artifactsDir}"
+                error("No OpenTofu state (tfstate-*.zip) found in s3://${params.S3_BUCKET_NAME}/${params.DEPLOYMENT_ID}/. DEPLOYMENT_ID targets an existing deployment with saved state; omit DEPLOYMENT_ID for a brand-new deployment.")
+              }
               writeFile file: "${artifactsDir}/restore.sh", text: restoreScript
-              sh "docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh /dartboard/${artifactsDir}/restore.sh"
+              def restoreStatus = sh(script: "docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh /dartboard/${artifactsDir}/restore.sh", returnStatus: true)
               sh "rm -rf ${artifactsDir}"
+              if (restoreStatus != 0) {
+                error("Restoring state for '${params.DEPLOYMENT_ID}' failed with exit code ${restoreStatus}.")
+              }
+              env.TFSTATE_RESTORED = 'true'
             }
           }
         }
@@ -328,36 +338,6 @@ EOF
         }
       }
       post {
-        success {
-          script {
-            def command = params.DARTBOARD_COMMAND ?: 'redeploy'
-            // Only archive state for infrastructure setup commands
-            if (command in ['redeploy', 'deploy', 'apply', 'reapply']) {
-              sh """
-                docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh -c '''
-                    echo "Creating archives..."
-                    tofuMainDir=\$(yq ".tofu_main_directory" ${env.renderedDartFile})
-                    tfstateDir="\${tofuMainDir}/terraform.tfstate.d/"
-                    configDirPath=\$(find . -type d -name "*_config" | head -n 1)
-
-                    if [ -d "\${tfstateDir}" ]; then
-                      echo "Creating OpenTofu state archive from '\${tfstateDir}'..."
-                      archiveName="tfstate-${finalProjectName}.zip"
-                      (cd "\${tfstateDir}" && zip -r "/dartboard/\${archiveName}" "${finalProjectName}")
-                    else
-                      echo "Could not find OpenTofu state directory at '\${tfstateDir}', skipping archive creation."
-                    fi
-
-                    if [ -n "\${configDirPath}" ] && [ -d "\${configDirPath}" ]; then
-                      echo "Creating config archive from \${configDirPath}..."
-                      archiveName="\$(basename \${configDirPath}).zip"
-                      (cd \${configDirPath} && zip -r "/dartboard/\${archiveName}" ./)
-                    fi
-                '''
-              """
-            }
-          }
-        }
         failure {
           script {
             def command = params.DARTBOARD_COMMAND ?: 'redeploy'
@@ -370,6 +350,52 @@ EOF
               """
             } else {
               echo "'dartboard ${command}' failed. No automatic cleanup will be performed."
+            }
+          }
+        }
+        // Runs after success/failure/aborted blocks, so state is archived after destroy-on-failure.
+        cleanup {
+          script {
+            def command = params.DARTBOARD_COMMAND ?: 'redeploy'
+            // Never archive when state for an existing deployment was not restored: it would overwrite good state in S3 with empty state.
+            def stateTrusted = !params.DEPLOYMENT_ID || env.TFSTATE_RESTORED == 'true'
+            // Only archive state for infrastructure setup commands
+            if (command in ['redeploy', 'deploy', 'apply', 'reapply'] && stateTrusted) {
+              try {
+                sh """
+                  docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh -c '''
+                      set -e
+                      echo "Creating archives..."
+                      rm -f "/dartboard/tfstate-${finalProjectName}.zip" /dartboard/*_config.zip
+                      tofuMainDir=\$(yq ".tofu_main_directory" ${env.renderedDartFile})
+                      tfstateDir="\${tofuMainDir}/terraform.tfstate.d/"
+                      configDirPath=\$(find . -type d -name "*_config" | head -n 1)
+
+                      if [ -d "\${tfstateDir}/${finalProjectName}" ]; then
+                        echo "Creating OpenTofu state archive from \${tfstateDir}..."
+                        archiveName="tfstate-${finalProjectName}.zip"
+                        (cd "\${tfstateDir}" && zip -r "/dartboard/\${archiveName}" "${finalProjectName}")
+                      else
+                        echo "Could not find OpenTofu state directory at \${tfstateDir}${finalProjectName}, skipping archive creation."
+                      fi
+
+                      if [ -n "\${configDirPath}" ] && [ -d "\${configDirPath}" ]; then
+                        echo "Creating config archive from \${configDirPath}..."
+                        archiveName="\$(basename \${configDirPath}).zip"
+                        (cd \${configDirPath} && zip -r "/dartboard/\${archiveName}" ./) || echo "Warning: failed to archive config directory"
+                      fi
+                  '''
+                """
+                env.TFSTATE_ARCHIVED = fileExists("dartboard/tfstate-${finalProjectName}.zip") ? 'true' : 'false'
+              } catch (e) {
+                echo "WARNING: failed to archive OpenTofu state: ${e.message}"
+                // On a successful run an archive exception must fail the build; on failed/aborted runs keep the original result.
+                if (currentBuild.currentResult == 'SUCCESS') { throw e }
+              }
+              // Non-fatal: with the default tofu workspace (no tofu_workspace in the DART) state is not under terraform.tfstate.d/<project>.
+              if (currentBuild.currentResult == 'SUCCESS' && env.TFSTATE_ARCHIVED != 'true') {
+                echo "WARNING: no OpenTofu state was archived for ${finalProjectName}; the DART must set tofu_workspace to the project name for state to persist."
+              }
             }
           }
         }
@@ -437,7 +463,7 @@ EOF
                 <ul>
                   ${fileExists(env.renderedDartFile) ? "<li><a href='${env.BUILD_URL}artifact/dartboard/${env.renderedDartFile}' download target='_blank'>Download Rendered DART File (${env.renderedDartFile})</a></li>" : ""}
                   ${configDirPath ? "<li><a href='${env.BUILD_URL}artifact/dartboard/${configDirPath.split('/').last()}.zip' download target='_blank'>Download Cluster Configs (${configDirPath.split('/').last()}.zip)</a></li>" : ""}
-                  ${fileExists("tfstate-${finalProjectName}.zip") ? "<li><a href='${env.BUILD_URL}artifact/dartboard/tfstate-${finalProjectName}.zip' download target='_blank'>Download OpenTofu State (tfstate-${finalProjectName}.zip)</a></li>" : ""}
+                  ${env.TFSTATE_ARCHIVED == 'true' && fileExists("tfstate-${finalProjectName}.zip") ? "<li><a href='${env.BUILD_URL}artifact/dartboard/tfstate-${finalProjectName}.zip' download target='_blank'>Download OpenTofu State (tfstate-${finalProjectName}.zip)</a></li>" : ""}
                 </ul>
                 <p><i>See 'Archived Artifacts' for all generated files, including tofu state.</i></p>
               </body>
@@ -456,13 +482,13 @@ EOF
             // Explicitly copy only the artifacts used for the build summary and S3 upload
             sh """
               cp ${env.renderedDartFile} ${s3ArtifactsDir}/ 2>/dev/null || true
-              cp tfstate-${finalProjectName}.zip ${s3ArtifactsDir}/ 2>/dev/null || true
+              if [ "${env.TFSTATE_ARCHIVED}" = "true" ]; then cp tfstate-${finalProjectName}.zip ${s3ArtifactsDir}/ 2>/dev/null || true; fi
               cp ${env.accessDetailsLog} ${s3ArtifactsDir}/ 2>/dev/null || true
-              if [ -n "${configZipFile}" ]; then cp ${configZipFile} ${s3ArtifactsDir}/ 2>/dev/null || true; fi
+              if [ "${env.TFSTATE_ARCHIVED}" = "true" ] && [ -n "${configZipFile}" ]; then cp ${configZipFile} ${s3ArtifactsDir}/ 2>/dev/null || true; fi
             """
 
             // Run the aws-cli container to upload the files
-            sh script: """
+            def uploadStatus = sh script: """
               docker run --rm \\
                 -v "${pwd()}/${s3ArtifactsDir}:/artifacts" \\
                 -e AWS_ACCESS_KEY_ID \\
@@ -470,6 +496,13 @@ EOF
                 -e AWS_S3_REGION="${params.S3_BUCKET_REGION}" \\
                 amazon/aws-cli:${env.AWS_CLI_VERSION}@${env.AWS_CLI_DIGEST} s3 cp /artifacts "s3://${params.S3_BUCKET_NAME}/${finalProjectName}/" --recursive
             """, returnStatus: true
+            if (uploadStatus != 0 && env.TFSTATE_ARCHIVED == 'true') {
+              // Do not use error() here: remaining post steps (archiving, cleanup) must still run.
+              echo "ERROR: S3 upload failed (exit ${uploadStatus}); OpenTofu state for ${finalProjectName} was NOT persisted. Marking build FAILURE."
+              currentBuild.result = 'FAILURE'
+            } else if (uploadStatus != 0) {
+              echo "WARNING: S3 upload failed (exit ${uploadStatus}); no OpenTofu state was staged."
+            }
 
             // Clean up the temporary directory
             sh "rm -rf ${s3ArtifactsDir}"
