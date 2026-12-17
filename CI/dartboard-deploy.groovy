@@ -11,6 +11,35 @@ def scmWorkspace
 def generatedNames
 def configDirPath
 def parseToHTML(text) { text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;') }
+// Fails the build if the project's S3 prefix already holds OpenTofu state, so a new run can't overwrite a live deployment's state.
+def assertNoSavedState(projectName) {
+  property.useWithCredentials(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) {
+    // Jenkins runs sh with -e, so capture the exit code instead of letting a non-zero rc abort the script
+    def out = sh(script: """
+      rc=0
+      docker run --rm \\
+        -e AWS_ACCESS_KEY_ID \\
+        -e AWS_SECRET_ACCESS_KEY \\
+        -e AWS_S3_REGION="${params.S3_BUCKET_REGION}" \\
+        amazon/aws-cli:${env.AWS_CLI_VERSION}@${env.AWS_CLI_DIGEST} s3 ls "s3://${params.S3_BUCKET_NAME}/${projectName}/" 2>&1 || rc=\$?
+      echo "rc=\$rc"
+    """, returnStdout: true).trim()
+    // the last line is always rc=N from the echo; everything before it is the listing or the error text
+    def rcAt = out.lastIndexOf('rc=')
+    def rc = out.substring(rcAt + 3).trim().toInteger()
+    def listing = out.substring(0, rcAt).trim()
+    // aws s3 ls exits 1 with no output when the prefix is empty or missing
+    if (rc == 1 && !listing) {
+      return
+    }
+    if (rc != 0) {
+      error("Could not check s3://${params.S3_BUCKET_NAME}/${projectName}/ for existing OpenTofu state (exit ${rc}): ${listing}")
+    }
+    if (listing.contains('tfstate-')) {
+      error("s3://${params.S3_BUCKET_NAME}/${projectName}/ already holds OpenTofu state, so project_name '${projectName}' belongs to an existing deployment. Choose a different project_name, or reuse that deployment through the dartboard-choice job with DEPLOYMENT_ID=${projectName}. If that deployment was destroyed, delete the S3 prefix first.")
+    }
+  }
+}
 
 def runningContainerName
 def finalSSHKeyName
@@ -146,9 +175,16 @@ pipeline {
             echo "Using project_name from DART file: ${projectNameFromDart}"
             finalProjectName = projectNameFromDart
           } else {
-            finalProjectName = env.DEFAULT_PROJECT_NAME
-            echo "Using default project name: ${env.DEFAULT_PROJECT_NAME}"
+            // BUILD_NUMBER restarts when Jenkins build history is reset, so add the start time (UTC, to the minute) to keep the name unique
+            def startStamp = sh(script: 'date -u +%y%m%d%H%M', returnStdout: true).trim()
+            finalProjectName = "${env.DEFAULT_PROJECT_NAME}-${startStamp}".toString()
+            echo "Using generated project name: ${finalProjectName}"
+            // the name no longer matches the build number, so show it where users look for the DEPLOYMENT_ID to reuse
+            currentBuild.description = "${currentBuild.description ?: ''} [${finalProjectName}]".trim()
           }
+
+          // A new run must not reuse a name whose S3 prefix holds a live deployment's state.
+          assertNoSavedState(finalProjectName)
         }
       }
     }
@@ -161,7 +197,7 @@ pipeline {
             def dartTemplate = params.DART_FILE
             def renderedDart = dartTemplate.replaceAll('\\$\\{HARVESTER_KUBECONFIG\\}', "/dartboard/${env.harvesterKubeconfig}")
                                             .replaceAll('\\$\\{SSH_KEY_NAME\\}', "/dartboard/${finalSSHKeyName}")
-                                            .replaceAll('\\$\\{PROJECT_NAME\\}', env.DEFAULT_PROJECT_NAME)
+                                            .replaceAll('\\$\\{PROJECT_NAME\\}', finalProjectName)
                                             .replaceAll('\\$\\{ADMIN_PASSWORD\\}', ADMIN_PASSWORD)
 
             // Use docker exec to write all parameter files to the container
@@ -201,34 +237,6 @@ EOF
         }
       }
       post {
-        success {
-          script {
-            // Dynamically determine the OpenTofu state directory path
-            // Create archives inside the container
-            sh """
-              docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh -c '''
-                  echo "Creating archives..."
-                  tofuMainDir=\$(yq ".tofu_main_directory" ${env.renderedDartFile})
-                  tfstateDir="\${tofuMainDir}/terraform.tfstate.d/"
-                  configDirPath=\$(find . -type d -name "*_config" | head -n 1)
-
-                  if [ -d "\${tfstateDir}" ]; then
-                    echo "Creating OpenTofu state archive from '\${tfstateDir}'..."
-                    archiveName="tfstate-${finalProjectName}.zip"
-                    (cd "\${tfstateDir}" && zip -r "/dartboard/\${archiveName}" "${finalProjectName}")
-                  else
-                    echo "Could not find OpenTofu state directory at '\${tfstateDir}', skipping archive creation."
-                  fi
-
-                  if [ -n "\${configDirPath}" ] && [ -d "\${configDirPath}" ]; then
-                    echo "Creating config archive from \${configDirPath}..."
-                    archiveName="\$(basename \${configDirPath}).zip"
-                    (cd \${configDirPath} && zip -r "/dartboard/\${archiveName}" ./)
-                  fi
-              '''
-            """
-          }
-        }
         failure {
           script {
             echo "Setup failed. Running dartboard destroy..."
@@ -236,6 +244,46 @@ EOF
               docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} dartboard \\
               --dart ${env.renderedDartFile} destroy
             """
+          }
+        }
+        // Runs after success/failure/aborted blocks, so state is archived after destroy-on-failure.
+        cleanup {
+          script {
+            try {
+              sh """
+                docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} sh -c '''
+                    set -e
+                    echo "Creating archives..."
+                    rm -f "/dartboard/tfstate-${finalProjectName}.zip" /dartboard/*_config.zip
+                    tofuMainDir=\$(yq ".tofu_main_directory" ${env.renderedDartFile})
+                    tfstateDir="\${tofuMainDir}/terraform.tfstate.d/"
+                    configDirPath=\$(find . -type d -name "*_config" | head -n 1)
+
+                    if [ -d "\${tfstateDir}/${finalProjectName}" ]; then
+                      echo "Creating OpenTofu state archive from \${tfstateDir}..."
+                      archiveName="tfstate-${finalProjectName}.zip"
+                      (cd "\${tfstateDir}" && zip -r "/dartboard/\${archiveName}" "${finalProjectName}")
+                    else
+                      echo "Could not find OpenTofu state directory at \${tfstateDir}${finalProjectName}, skipping archive creation."
+                    fi
+
+                    if [ -n "\${configDirPath}" ] && [ -d "\${configDirPath}" ]; then
+                      echo "Creating config archive from \${configDirPath}..."
+                      archiveName="\$(basename \${configDirPath}).zip"
+                      (cd \${configDirPath} && zip -r "/dartboard/\${archiveName}" ./) || echo "Warning: failed to archive config directory"
+                    fi
+                '''
+              """
+              env.TFSTATE_ARCHIVED = fileExists("dartboard/tfstate-${finalProjectName}.zip") ? 'true' : 'false'
+            } catch (e) {
+              echo "WARNING: failed to archive OpenTofu state: ${e.message}"
+              // On a successful run an archive exception must fail the build; on failed/aborted runs keep the original result.
+              if (currentBuild.currentResult == 'SUCCESS') { throw e }
+            }
+            // Non-fatal: with the default tofu workspace (no tofu_workspace in the DART) state is not under terraform.tfstate.d/<project>.
+            if (currentBuild.currentResult == 'SUCCESS' && env.TFSTATE_ARCHIVED != 'true') {
+              echo "WARNING: no OpenTofu state was archived for ${finalProjectName}; the DART must set tofu_workspace to the project name for state to persist."
+            }
           }
         }
       }
@@ -295,7 +343,7 @@ EOF
                 <ul>
                   ${fileExists(env.renderedDartFile) ? "<li><a href='${env.BUILD_URL}artifact/dartboard/${env.renderedDartFile}' download target='_blank'>Download Rendered DART File (${env.renderedDartFile})</a></li>" : ""}
                   ${configDirPath ? "<li><a href='${env.BUILD_URL}artifact/dartboard/${configDirPath.split('/').last()}.zip' download target='_blank'>Download Cluster Configs (${configDirPath.split('/').last()}.zip)</a></li>" : ""}
-                  ${fileExists("tfstate-${finalProjectName}.zip") ? "<li><a href='${env.BUILD_URL}artifact/dartboard/tfstate-${finalProjectName}.zip' download target='_blank'>Download OpenTofu State (tfstate-${finalProjectName}.zip)</a></li>" : ""}
+                  ${env.TFSTATE_ARCHIVED == 'true' && fileExists("tfstate-${finalProjectName}.zip") ? "<li><a href='${env.BUILD_URL}artifact/dartboard/tfstate-${finalProjectName}.zip' download target='_blank'>Download OpenTofu State (tfstate-${finalProjectName}.zip)</a></li>" : ""}
                 </ul>
                 <p><i>See 'Archived Artifacts' for all generated files, including tofu state.</i></p>
               </body>
@@ -314,13 +362,13 @@ EOF
             // Explicitly copy only the artifacts used for the build summary and S3 upload
             sh """
               cp ${env.renderedDartFile} ${s3ArtifactsDir}/ 2>/dev/null || true
-              cp tfstate-${finalProjectName}.zip ${s3ArtifactsDir}/ 2>/dev/null || true
+              if [ "${env.TFSTATE_ARCHIVED}" = "true" ]; then cp tfstate-${finalProjectName}.zip ${s3ArtifactsDir}/ 2>/dev/null || true; fi
               cp ${env.accessDetailsLog} ${s3ArtifactsDir}/ 2>/dev/null || true
-              if [ -n "${configZipFile}" ]; then cp ${configZipFile} ${s3ArtifactsDir}/ 2>/dev/null || true; fi
+              if [ "${env.TFSTATE_ARCHIVED}" = "true" ] && [ -n "${configZipFile}" ]; then cp ${configZipFile} ${s3ArtifactsDir}/ 2>/dev/null || true; fi
             """
 
             // Run the aws-cli container to upload the files
-            sh script: """
+            def uploadStatus = sh script: """
               docker run --rm \\
                 -v "${pwd()}/${s3ArtifactsDir}:/artifacts" \\
                 -e AWS_ACCESS_KEY_ID \\
@@ -328,6 +376,13 @@ EOF
                 -e AWS_S3_REGION="${params.S3_BUCKET_REGION}" \\
                 amazon/aws-cli:${env.AWS_CLI_VERSION}@${env.AWS_CLI_DIGEST} s3 cp /artifacts "s3://${params.S3_BUCKET_NAME}/${finalProjectName}/" --recursive
             """, returnStatus: true
+            if (uploadStatus != 0 && env.TFSTATE_ARCHIVED == 'true') {
+              // Do not use error() here: remaining post steps (archiving, cleanup) must still run.
+              echo "ERROR: S3 upload failed (exit ${uploadStatus}); OpenTofu state for ${finalProjectName} was NOT persisted. Marking build FAILURE."
+              currentBuild.result = 'FAILURE'
+            } else if (uploadStatus != 0) {
+              echo "WARNING: S3 upload failed (exit ${uploadStatus}); no OpenTofu state was staged."
+            }
 
             // Clean up the temporary directory
             sh "rm -rf ${s3ArtifactsDir}"
