@@ -310,9 +310,14 @@ EOF
               docker exec -t --user=\$(id -u) --workdir /dartboard ${runningContainerName} dartboard \\
                 --dart ${env.renderedDartFile} ${command}
             """
-            // Retry on infrastructure setup commands
+            // Retry on infrastructure setup commands unless RETRY_ON_FAILURE is false
+            // (`!= false` keeps the old default when the job config predates the parameter and it is null)
             if (command in ['redeploy', 'deploy', 'apply', 'reapply', 'destroy']) {
-              retry(3) {
+              if (params.RETRY_ON_FAILURE != false) {
+                retry(3) {
+                  sh dartboardCmd
+                }
+              } else {
                 sh dartboardCmd
               }
             } else {
@@ -361,13 +366,16 @@ EOF
         failure {
           script {
             def command = params.DARTBOARD_COMMAND ?: 'redeploy'
-            // Only run destroy on failure if the initial command was a setup command
-            if (command in ['redeploy', 'deploy', 'apply', 'reapply']) {
+            // Only run destroy on failure if the initial command was a setup command and DESTROY_ON_FAILURE isn't false
+            // (`!= false` keeps the old default when the job config predates the parameter and it is null)
+            if (command in ['redeploy', 'deploy', 'apply', 'reapply'] && params.DESTROY_ON_FAILURE != false) {
               echo "Setup failed. Running dartboard destroy..."
               sh """
                 docker exec --user=\$(id -u) --workdir /dartboard ${runningContainerName} dartboard \\
                 --dart ${env.renderedDartFile} destroy
               """
+            } else if (command in ['redeploy', 'deploy', 'apply', 'reapply']) {
+              echo "Setup failed, but DESTROY_ON_FAILURE is false. Leaving the deployment running for inspection."
             } else {
               echo "'dartboard ${command}' failed. No automatic cleanup will be performed."
             }
