@@ -11,6 +11,35 @@ def scmWorkspace
 def generatedNames
 def configDirPath
 def parseToHTML(text) { text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;') }
+// Fails the build if the project's S3 prefix already holds OpenTofu state, so a new run can't overwrite a live deployment's state.
+def assertNoSavedState(projectName) {
+  property.useWithCredentials(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) {
+    // Jenkins runs sh with -e, so capture the exit code instead of letting a non-zero rc abort the script
+    def out = sh(script: """
+      rc=0
+      docker run --rm \\
+        -e AWS_ACCESS_KEY_ID \\
+        -e AWS_SECRET_ACCESS_KEY \\
+        -e AWS_S3_REGION="${params.S3_BUCKET_REGION}" \\
+        amazon/aws-cli:${env.AWS_CLI_VERSION}@${env.AWS_CLI_DIGEST} s3 ls "s3://${params.S3_BUCKET_NAME}/${projectName}/" 2>&1 || rc=\$?
+      echo "rc=\$rc"
+    """, returnStdout: true).trim()
+    // the last line is always rc=N from the echo; everything before it is the listing or the error text
+    def rcAt = out.lastIndexOf('rc=')
+    def rc = out.substring(rcAt + 3).trim().toInteger()
+    def listing = out.substring(0, rcAt).trim()
+    // aws s3 ls exits 1 with no output when the prefix is empty or missing
+    if (rc == 1 && !listing) {
+      return
+    }
+    if (rc != 0) {
+      error("Could not check s3://${params.S3_BUCKET_NAME}/${projectName}/ for existing OpenTofu state (exit ${rc}): ${listing}")
+    }
+    if (listing.contains('tfstate-')) {
+      error("s3://${params.S3_BUCKET_NAME}/${projectName}/ already holds OpenTofu state, so project_name '${projectName}' belongs to an existing deployment. Choose a different project_name, or reuse that deployment through the dartboard-choice job with DEPLOYMENT_ID=${projectName}. If that deployment was destroyed, delete the S3 prefix first.")
+    }
+  }
+}
 
 def runningContainerName
 def finalSSHKeyName
@@ -146,9 +175,16 @@ pipeline {
             echo "Using project_name from DART file: ${projectNameFromDart}"
             finalProjectName = projectNameFromDart
           } else {
-            finalProjectName = env.DEFAULT_PROJECT_NAME
-            echo "Using default project name: ${env.DEFAULT_PROJECT_NAME}"
+            // BUILD_NUMBER restarts when Jenkins build history is reset, so add the start time (UTC, to the minute) to keep the name unique
+            def startStamp = sh(script: 'date -u +%y%m%d%H%M', returnStdout: true).trim()
+            finalProjectName = "${env.DEFAULT_PROJECT_NAME}-${startStamp}".toString()
+            echo "Using generated project name: ${finalProjectName}"
+            // the name no longer matches the build number, so show it where users look for the DEPLOYMENT_ID to reuse
+            currentBuild.description = "${currentBuild.description ?: ''} [${finalProjectName}]".trim()
           }
+
+          // A new run must not reuse a name whose S3 prefix holds a live deployment's state.
+          assertNoSavedState(finalProjectName)
         }
       }
     }
@@ -161,7 +197,7 @@ pipeline {
             def dartTemplate = params.DART_FILE
             def renderedDart = dartTemplate.replaceAll('\\$\\{HARVESTER_KUBECONFIG\\}', "/dartboard/${env.harvesterKubeconfig}")
                                             .replaceAll('\\$\\{SSH_KEY_NAME\\}', "/dartboard/${finalSSHKeyName}")
-                                            .replaceAll('\\$\\{PROJECT_NAME\\}', env.DEFAULT_PROJECT_NAME)
+                                            .replaceAll('\\$\\{PROJECT_NAME\\}', finalProjectName)
                                             .replaceAll('\\$\\{ADMIN_PASSWORD\\}', ADMIN_PASSWORD)
 
             // Use docker exec to write all parameter files to the container
