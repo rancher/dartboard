@@ -163,8 +163,11 @@ export function createProjects(data) {
         break
       }
     }
-    // record only the final attempt so retried races don't count against the checks threshold
-    checkPRTB(response)
+    // record only the final attempt so retried races don't count against the checks threshold.
+    // 409 (already exists) is a successful terminal outcome, so it should not record a failed check.
+    if (!alreadyExists) {
+      checkPRTB(response)
+    }
     if (!success && !alreadyExists) {
       fail(`/v3/projectroletemplatebindings did not return 201 after ${createAttempts} attempts`)
     }
