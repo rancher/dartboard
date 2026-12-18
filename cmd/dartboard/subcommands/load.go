@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 
@@ -51,6 +52,19 @@ func Load(ctx context.Context, cli *cli.Command) error {
 	clusters, _, err := tf.ParseOutputs()
 	if err != nil {
 		return err
+	}
+
+	// Loading requires the kubeconfigs recorded in the deployment's tofu outputs.
+	// Empty paths happen when the workspace state/config was not restored locally.
+	for _, name := range []string{"tester", "upstream"} {
+		cluster, ok := clusters[name]
+		if !ok || cluster.Kubeconfig == "" {
+			return fmt.Errorf("%s cluster output has no kubeconfig: restore the deployment's tfstate and config artifacts into the DART workspace (tofu_main_directory/terraform.tfstate.d/<workspace> and <workspace>_config), or prepare them with scripts/download-deployment-artifacts.sh", name)
+		}
+
+		if _, err := os.Stat(cluster.Kubeconfig); err != nil {
+			return fmt.Errorf("%s kubeconfig %q is not readable: %w (deploy-host paths may need --rewrite-paths or a /dartboard mount)", name, cluster.Kubeconfig, err)
+		}
 	}
 
 	// Refresh k6 files
